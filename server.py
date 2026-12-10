@@ -29,8 +29,9 @@ def captions(v):
                         {'x-api-key': os.environ['SUPADATA_API_KEY']}, timeout=40)
     if not isinstance(data.get('content'), list):
         raise ValueError('No timed captions available')
-    return [{'start': a['offset']/1000, 'end': (a['offset']+a['duration'])/1000,
+    rows = [{'start': a['offset']/1000, 'end': (a['offset']+a['duration'])/1000,
              'en': a['text'], 'th': ''} for a in data['content']]
+    return sorted(rows, key=lambda a: a['start'])
 
 
 @lru_cache(maxsize=1024)
@@ -98,6 +99,55 @@ const style=document.createElement('style');
 style.textContent='.f4-spoken{color:#ffb56d!important;font-weight:700;text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:2px}.f4-live-word{cursor:pointer}';
 document.head.append(style);
 let lastCue=null,lastEn=null,lastRow=null,lastRowWord=null,lastLiveWord=null;
+let offset=0, calibrationTime=NaN, calibrationVideo='', lastActive=-2, loopIndex=-1;
+const fmt=t=>Number.isFinite(t)?Math.floor(Math.max(0,t)/60)+':'+String(Math.floor(Math.max(0,t)%60)).padStart(2,'0'):'--:--';
+function rawTime(){
+  try{const t=p?.getCurrentTime?.();return typeof t==='number'&&Number.isFinite(t)?t:NaN;}catch{return NaN;}
+}
+function loadOffset(v){try{offset=Number(localStorage.getItem('f4sync:'+v)||0)||0;}catch{offset=0;}if(!Number.isFinite(offset))offset=0;}
+function saveOffset(v){try{localStorage.setItem('f4sync:'+v,String(offset));}catch{}}
+const syncBar=document.createElement('div');syncBar.className='row';
+const clock=document.createElement('small');clock.style.cssText='width:100%;font-variant-numeric:tabular-nums';
+function btn(label,handler){const b=document.createElement('button');b.textContent=label;b.onclick=handler;return b;}
+const alignBtn=btn('\u0e08\u0e31\u0e1a\u0e04\u0e39\u0e48\u0e0b\u0e31\u0e1a\u0e01\u0e31\u0e1a\u0e04\u0e25\u0e34\u0e1b',openAlignment);
+const minus=btn('\u0e0b\u0e31\u0e1a\u0e0a\u0e49\u0e32\u0e25\u0e07 0.5s',()=>adjust(-0.5));
+const plus=btn('\u0e0b\u0e31\u0e1a\u0e40\u0e23\u0e47\u0e27\u0e02\u0e36\u0e49\u0e19 0.5s',()=>adjust(0.5));
+const zero=btn('\u0e04\u0e37\u0e19\u0e40\u0e27\u0e25\u0e32\u0e40\u0e14\u0e34\u0e21',()=>{offset=0;saveOffset(video);syncLive();});
+syncBar.append(clock,alignBtn,minus,plus,zero);$('status').before(syncBar);
+const dlg=document.createElement('dialog');
+const explain=document.createElement('p');explain.textContent='\u0e2b\u0e22\u0e38\u0e14\u0e27\u0e34\u0e14\u0e35\u0e42\u0e2d\u0e17\u0e35\u0e48\u0e15\u0e49\u0e19\u0e1b\u0e23\u0e30\u0e42\u0e22\u0e04\u0e17\u0e35\u0e48\u0e44\u0e14\u0e49\u0e22\u0e34\u0e19\u0e2b\u0e23\u0e37\u0e2d\u0e40\u0e2b\u0e47\u0e19\u0e43\u0e19\u0e0b\u0e31\u0e1a YouTube \u0e41\u0e25\u0e49\u0e27\u0e04\u0e49\u0e19\u0e2b\u0e32\u0e1b\u0e23\u0e30\u0e42\u0e22\u0e04\u0e40\u0e14\u0e35\u0e22\u0e27\u0e01\u0e31\u0e19\u0e43\u0e19\u0e23\u0e32\u0e22\u0e01\u0e32\u0e23\u0e19\u0e35\u0e49 \u0e08\u0e32\u0e01\u0e19\u0e31\u0e49\u0e19\u0e01\u0e14\u0e08\u0e31\u0e1a\u0e04\u0e39\u0e48 \u0e23\u0e30\u0e1a\u0e1a\u0e08\u0e30\u0e44\u0e21\u0e48\u0e40\u0e25\u0e37\u0e48\u0e2d\u0e19\u0e27\u0e34\u0e14\u0e35\u0e42\u0e2d';
+const search=document.createElement('input');search.placeholder='\u0e04\u0e49\u0e19\u0e2b\u0e32\u0e04\u0e33\u0e2d\u0e31\u0e07\u0e01\u0e24\u0e29 \u0e40\u0e0a\u0e48\u0e19 places to start';
+const hits=document.createElement('div');hits.style.cssText='max-height:45vh;overflow:auto;display:grid;gap:6px;margin:10px 0';
+dlg.append(explain,search,hits,btn('\u0e22\u0e01\u0e40\u0e25\u0e34\u0e01',()=>dlg.close()));document.body.append(dlg);
+const norm=x=>String(x).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+function openAlignment(){
+  if(!items.length)return;
+  calibrationTime=rawTime();if(!Number.isFinite(calibrationTime))return;
+  calibrationVideo=video;
+  try{p.pauseVideo();}catch{}
+  search.value='';showMatches();dlg.showModal();
+}
+function showMatches(){
+  hits.replaceChildren();const q=norm(search.value);
+  if(!q){hits.textContent='\u0e1e\u0e34\u0e21\u0e1e\u0e4c\u0e04\u0e33\u0e08\u0e32\u0e01\u0e0b\u0e31\u0e1a YouTube \u0e40\u0e1e\u0e37\u0e48\u0e2d\u0e04\u0e49\u0e19\u0e2b\u0e32';return;}
+  const tokens=q.split(' ');
+  items.map((a,i)=>({a,i})).filter(({a})=>tokens.every(x=>norm(a.en).includes(x))).slice(0,40).forEach(({a,i})=>{
+    const b=btn(fmt(a.start)+'  '+a.en,()=>{
+      if(calibrationVideo!==video||!Number.isFinite(calibrationTime))return;
+      offset=a.start-calibrationTime;saveOffset(video);loopIndex=-1;dlg.close();syncLive();pump();
+    });b.style.textAlign='left';hits.append(b);
+  });
+  if(!hits.children.length)hits.textContent='\u0e44\u0e21\u0e48\u0e1e\u0e1a \u0e25\u0e2d\u0e07\u0e04\u0e49\u0e19\u0e2b\u0e32\u0e04\u0e33\u0e2a\u0e31\u0e49\u0e19\u0e25\u0e07';
+}
+search.oninput=showMatches;
+function adjust(d){if(!items.length)return;offset+=d;saveOffset(video);loopIndex=-1;syncLive();pump();}
+// All seeking and repeating use the same calibrated video timeline.
+seek=function(i){
+  if(!items[i])return;
+  idx=i;loopIndex=i;lastActive=-2;
+  if(p?.seekTo){p.seekTo(Math.max(0,items[i].start-offset),true);p.playVideo();}
+  highlight(i);
+};
 // Native captions contain segment times, not individual word times.
 // Estimate each word's interval with a modest length-based weighting.
 const weightsCache=new WeakMap();
@@ -140,9 +190,23 @@ function clearWords(){
   lastRowWord=null;lastLiveWord=null;
 }
 function syncLive(){
-  let t=NaN;
-  try{if(p?.getCurrentTime&&items.length)t=p.getCurrentTime();}catch{}
-  const i=Number.isFinite(t)?cueIndex(t):-1;
+  const raw=rawTime();
+  const t=raw+offset;
+  clock.textContent='\u0e27\u0e34\u0e14\u0e35\u0e42\u0e2d '+fmt(raw)+' | \u0e40\u0e27\u0e25\u0e32\u0e0b\u0e31\u0e1a '+fmt(t)+' | \u0e0a\u0e14\u0e40\u0e0a\u0e22 '+(offset>=0?'+':'')+offset.toFixed(2)+'s';
+  alignBtn.disabled=minus.disabled=plus.disabled=zero.disabled=!items.length||!Number.isFinite(raw);
+  let i=Number.isFinite(t)?cueIndex(t):-1;
+  if(loop&&loopIndex>=0&&items[loopIndex]&&Number.isFinite(t)){
+    const a=items[loopIndex];
+    if(t>=cueEnd(a,loopIndex)){
+      try{p.seekTo(Math.max(0,a.start-offset),true);}catch{}
+      i=loopIndex;
+    }
+  }else if(loop&&i>=0){loopIndex=i;}
+  if(!loop)loopIndex=-1;
+  if(i!==lastActive || (i>=0&&!$('l'+i)?.classList.contains('on'))){
+    idx=i;lastActive=i;
+    if(i>=0)highlight(i);else document.querySelector('.line.on')?.classList.remove('on');
+  }
   const a=items[i];
   const en=a?.en||'';
   const th=thai&&a?(a.th||'\u0e01\u0e33\u0e25\u0e31\u0e07\u0e41\u0e1b\u0e25\u0e0b\u0e31\u0e1a\u0e44\u0e17\u0e22\u2026'):'';
@@ -173,7 +237,7 @@ function show(msg=''){
   const count=items.filter(a=>a.th).length;
   status('\u0e2d\u0e31\u0e07\u0e01\u0e24\u0e29 '+items.length+' | \u0e44\u0e17\u0e22 '+count+'/'+items.length+(msg?' \u2014 '+msg:''));
 }
-function reset(){generation++;busy=false;enabled=false;failures=0;retryAt=0;retry.hidden=true;}
+function reset(){generation++;busy=false;enabled=false;failures=0;retryAt=0;retry.hidden=true;loopIndex=-1;lastActive=-2;offset=0;}
 async function get(q){
   const r=await fetch(base+'/api/captions?'+new URLSearchParams({id,...q}),{cache:'no-store'});
   const d=await r.json(); if(!r.ok)throw Error(d.error||'HTTP '+r.status); return d;
@@ -197,12 +261,13 @@ async function pump(){
 retry.onclick=()=>{if(!enabled)return;failures=0;retryAt=0;pump();};
 $('load').onclick=async()=>{
   const v=idOf($('url').value.trim());if(!v||! /^[\w-]{11}$/.test(v)){status('\u0e25\u0e34\u0e07\u0e01\u0e4c\u0e44\u0e21\u0e48\u0e16\u0e39\u0e01\u0e15\u0e49\u0e2d\u0e07');return;}
-  if(!openVideo(v))return; reset();const g=generation;id=v;base=$('server').value.trim().replace(/\/$/,'');
+  if(!openVideo(v))return; reset();loadOffset(v);const g=generation;id=v;base=$('server').value.trim().replace(/\/$/,'');
   items=[];idx=-1;render();syncLive();status('\u0e01\u0e33\u0e25\u0e31\u0e07\u0e14\u0e36\u0e07\u0e0b\u0e31\u0e1a\u0e2d\u0e31\u0e07\u0e01\u0e24\u0e29\u2026');
-  try{const d=await get({english:1});if(g!==generation)return;items=d.items;render();show();enabled=true;pump();}
+  try{const d=await get({english:1});if(g!==generation)return;items=d.items;render();show();enabled=true;syncLive();pump();}
   catch(e){if(g===generation)status('\u0e14\u0e36\u0e07\u0e0b\u0e31\u0e1a\u0e2d\u0e31\u0e07\u0e01\u0e24\u0e29\u0e44\u0e21\u0e48\u0e44\u0e14\u0e49: '+e.message);}
 };
 for(const k of ['demo','import']){const old=$(k).onclick;$(k).onclick=e=>{reset();old(e);syncLive();};}
+const oldLoop=$('loop').onclick;$('loop').onclick=e=>{oldLoop(e);loopIndex=loop?idx:-1;};
 const oldThai=$('thai').onclick;$('thai').onclick=e=>{oldThai(e);syncLive();if(thai)pump();};
 setInterval(syncLive,75);
 setInterval(pump,1500);
@@ -237,8 +302,8 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path in ('/', '/index.html'):
             html = (ROOT/'index.html').read_text(encoding='utf-8')
-            html = html.replace('let n=items.findIndex(a=>t>=a.start&&t<a.end);',
-                                'let n=window.f4CueIndex?window.f4CueIndex(t):items.findIndex(a=>t>=a.start&&t<a.end);')
+            # Disable the legacy second clock and let syncLive own all cue changes.
+            html = re.sub(r'setInterval\(\(\)=>\{if\(!p\?\.getCurrentTime.*?\},250\);', '', html, count=1, flags=re.S)
             self.send(200, html.replace('</html>', PATCH+'</html>').encode(), 'text/html; charset=utf-8')
             return
         if u.path != '/api/captions':
