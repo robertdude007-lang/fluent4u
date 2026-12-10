@@ -78,18 +78,100 @@ def translate(lines):
     raise ValueError(msg)
 
 
-# The original index.html stays intact. This script replaces only its loading flow.
 PATCH = r'''
 <script>
 (()=>{
 let generation=0, busy=false, retryAt=0, failures=0, enabled=false, base='', id='';
 const B=20;
 const retry=document.createElement('button');
-retry.textContent='à¸¥à¸­à¸à¹à¸à¸¥à¹à¸à¸¢à¹à¸«à¸¡à¹'; retry.hidden=true;
+retry.textContent='\u0e25\u0e2d\u0e07\u0e41\u0e1b\u0e25\u0e44\u0e17\u0e22\u0e43\u0e2b\u0e21\u0e48'; retry.hidden=true;
 $('status').after(retry);
+const live=document.createElement('div');
+live.style.cssText='background:#10171d;border:1px solid #38515c;border-radius:8px;padding:8px 10px;text-align:center;line-height:1.35;margin-top:4px;min-height:66px;';
+const liveEn=document.createElement('div');
+liveEn.style.cssText='font-size:17px;color:#eef5f6;overflow-wrap:anywhere';
+const liveTh=document.createElement('div');
+liveTh.style.cssText='font-size:16px;color:#76d3d4;margin-top:4px;overflow-wrap:anywhere';
+live.append(liveEn,liveTh); $('playerbox').after(live);
+live.hidden=true;
+const style=document.createElement('style');
+style.textContent='.f4-spoken{color:#ffb56d!important;font-weight:700;text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:2px}.f4-live-word{cursor:pointer}';
+document.head.append(style);
+let lastCue=null,lastEn=null,lastRow=null,lastRowWord=null,lastLiveWord=null;
+// Native captions contain segment times, not individual word times.
+// Estimate each word's interval with a modest length-based weighting.
+const weightsCache=new WeakMap();
+function cueIndex(t){
+  let best=-1;
+  for(let i=0;i<items.length;i++){
+    const a=items[i];
+    if(t>=a.start&&t<a.end&&(best<0||a.start>=items[best].start))best=i;
+  }
+  return best;
+}
+window.f4CueIndex=cueIndex;
+function cueEnd(a,i){
+  let end=a.end;
+  const next=items[i+1];
+  if(next&&next.start>a.start&&next.start<end)end=next.start;
+  return end;
+}
+function wordIndex(a,i,t){
+  let w=weightsCache.get(a);
+  if(!w){
+    w=(a.en||'').split(/(\s+)/).filter(x=>/\w/.test(x)).map(x=>{
+      const n=x.replace(/[^A-Za-z0-9]/g,'').length;
+      return Math.max(1,Math.sqrt(n));
+    });
+    weightsCache.set(a,w);
+  }
+  if(!w.length)return -1;
+  const duration=cueEnd(a,i)-a.start;
+  if(duration<=0||t<a.start||t>=a.end)return -1;
+  const total=w.reduce((x,y)=>x+y,0);
+  const at=Math.min(0.999999,Math.max(0,(t-a.start)/duration))*total;
+  let sum=0;
+  for(let j=0;j<w.length;j++){sum+=w[j];if(at<sum)return j;}
+  return w.length-1;
+}
+function clearWords(){
+  lastRowWord?.classList.remove('f4-spoken');
+  lastLiveWord?.classList.remove('f4-spoken');
+  lastRowWord=null;lastLiveWord=null;
+}
+function syncLive(){
+  let t=NaN;
+  try{if(p?.getCurrentTime&&items.length)t=p.getCurrentTime();}catch{}
+  const i=Number.isFinite(t)?cueIndex(t):-1;
+  const a=items[i];
+  const en=a?.en||'';
+  const th=thai&&a?(a.th||'\u0e01\u0e33\u0e25\u0e31\u0e07\u0e41\u0e1b\u0e25\u0e0b\u0e31\u0e1a\u0e44\u0e17\u0e22\u2026'):'';
+  if(a!==lastCue||en!==lastEn){
+    clearWords();
+    liveEn.replaceChildren();
+    en.split(/(\s+)/).forEach(w=>{
+      const span=document.createElement('span');span.textContent=w;
+      if(/\w/.test(w)){
+        span.className='word f4-live-word';
+        span.onclick=()=>word(w);
+      }
+      liveEn.append(span);
+    });
+    lastCue=a;lastEn=en;
+  }
+  if(liveTh.textContent!==th)liveTh.textContent=th;
+  liveTh.hidden=!th;live.hidden=!en&&!th;
+  const row=a?$('l'+i):null;
+  if(row!==lastRow){lastRowWord?.classList.remove('f4-spoken');lastRowWord=null;lastRow=row;}
+  const k=a?wordIndex(a,i,t):-1;
+  const rowWord=k>=0?row?.querySelectorAll('.en .word')[k]:null;
+  const liveWord=k>=0?liveEn.querySelectorAll('.f4-live-word')[k]:null;
+  if(rowWord!==lastRowWord){lastRowWord?.classList.remove('f4-spoken');rowWord?.classList.add('f4-spoken');lastRowWord=rowWord;}
+  if(liveWord!==lastLiveWord){lastLiveWord?.classList.remove('f4-spoken');liveWord?.classList.add('f4-spoken');lastLiveWord=liveWord;}
+}
 function show(msg=''){
   const count=items.filter(a=>a.th).length;
-  status('à¸­à¸±à¸à¸à¸¤à¸© '+items.length+' | à¹à¸à¸¢ '+count+'/'+items.length+(msg?' â '+msg:''));
+  status('\u0e2d\u0e31\u0e07\u0e01\u0e24\u0e29 '+items.length+' | \u0e44\u0e17\u0e22 '+count+'/'+items.length+(msg?' \u2014 '+msg:''));
 }
 function reset(){generation++;busy=false;enabled=false;failures=0;retryAt=0;retry.hidden=true;}
 async function get(q){
@@ -101,30 +183,33 @@ async function pump(){
   let n=Math.max(0,idx); let start=Math.floor(n/B)*B;
   let off=[start,start+B].find(k=>k<items.length&&items.slice(k,k+B).some(a=>!a.th));
   if(off===undefined)return;
-  const g=generation;busy=true;show('à¸à¸³à¸¥à¸±à¸à¹à¸à¸¥à¸à¹à¸§à¸à¸à¸µà¹â¦');
+  const g=generation;busy=true;show('\u0e01\u0e33\u0e25\u0e31\u0e07\u0e41\u0e1b\u0e25\u0e0a\u0e48\u0e27\u0e07\u0e19\u0e35\u0e49\u2026');
   try{
     const d=await get({offset:off,limit:B}); if(g!==generation)return;
     if(d.offset!==off||!Array.isArray(d.items))throw Error('API version mismatch');
     let count=0;
     d.items.forEach((a,j)=>{let k=off+j;if(items[k]&&a.th){items[k].th=a.th;let el=$('l'+k)?.querySelector('.th');if(el){el.textContent=a.th;el.hidden=!thai;}count++;}});
-    if(!count||d.translation_warning)throw Error(d.translation_warning||'à¸¢à¸±à¸à¹à¸à¸¥à¹à¸¡à¹à¹à¸à¹');
+    if(!count||d.translation_warning)throw Error(d.translation_warning||'\u0e22\u0e31\u0e07\u0e41\u0e1b\u0e25\u0e44\u0e21\u0e48\u0e44\u0e14\u0e49');
     failures=0;retryAt=0;retry.hidden=true;show();
-  }catch(e){if(g!==generation)return;failures++;retryAt=Date.now()+60000;retry.hidden=false;show('à¹à¸à¸¥à¹à¸à¸¢à¹à¸¡à¹à¸ªà¸³à¹à¸£à¹à¸: '+e.message);}
-  finally{if(g===generation)busy=false;}
+  }catch(e){if(g!==generation)return;failures++;retryAt=Date.now()+60000;retry.hidden=false;show('\u0e41\u0e1b\u0e25\u0e44\u0e17\u0e22\u0e44\u0e21\u0e48\u0e2a\u0e33\u0e40\u0e23\u0e47\u0e08: '+e.message);}
+  finally{if(g===generation)busy=false;syncLive();}
 }
 retry.onclick=()=>{if(!enabled)return;failures=0;retryAt=0;pump();};
 $('load').onclick=async()=>{
-  const v=idOf($('url').value.trim());if(!v||! /^[\w-]{11}$/.test(v)){status('à¸¥à¸´à¸à¸à¹à¹à¸¡à¹à¸à¸¹à¸à¸à¹à¸­à¸');return;}
+  const v=idOf($('url').value.trim());if(!v||! /^[\w-]{11}$/.test(v)){status('\u0e25\u0e34\u0e07\u0e01\u0e4c\u0e44\u0e21\u0e48\u0e16\u0e39\u0e01\u0e15\u0e49\u0e2d\u0e07');return;}
   if(!openVideo(v))return; reset();const g=generation;id=v;base=$('server').value.trim().replace(/\/$/,'');
-  items=[];idx=-1;render();status('à¸à¸³à¸¥à¸±à¸à¸à¸¶à¸à¸à¸±à¸à¸­à¸±à¸à¸à¸¤à¸©â¦');
+  items=[];idx=-1;render();syncLive();status('\u0e01\u0e33\u0e25\u0e31\u0e07\u0e14\u0e36\u0e07\u0e0b\u0e31\u0e1a\u0e2d\u0e31\u0e07\u0e01\u0e24\u0e29\u2026');
   try{const d=await get({english:1});if(g!==generation)return;items=d.items;render();show();enabled=true;pump();}
-  catch(e){if(g===generation)status('à¸à¸¶à¸à¸à¸±à¸à¸­à¸±à¸à¸à¸¤à¸©à¹à¸¡à¹à¹à¸à¹: '+e.message);}
+  catch(e){if(g===generation)status('\u0e14\u0e36\u0e07\u0e0b\u0e31\u0e1a\u0e2d\u0e31\u0e07\u0e01\u0e24\u0e29\u0e44\u0e21\u0e48\u0e44\u0e14\u0e49: '+e.message);}
 };
-for(const k of ['demo','import']){const old=$(k).onclick;$(k).onclick=e=>{reset();old(e);};}
-const oldThai=$('thai').onclick;$('thai').onclick=e=>{oldThai(e);if(thai)pump();};
+for(const k of ['demo','import']){const old=$(k).onclick;$(k).onclick=e=>{reset();old(e);syncLive();};}
+const oldThai=$('thai').onclick;$('thai').onclick=e=>{oldThai(e);syncLive();if(thai)pump();};
+setInterval(syncLive,75);
 setInterval(pump,1500);
 })();
 </script>'''
+# Keep the injected JavaScript ASCII-only, avoiding mojibake on copy/paste.
+PATCH = PATCH.encode('ascii', 'backslashreplace').decode('ascii')
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -152,6 +237,8 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path in ('/', '/index.html'):
             html = (ROOT/'index.html').read_text(encoding='utf-8')
+            html = html.replace('let n=items.findIndex(a=>t>=a.start&&t<a.end);',
+                                'let n=window.f4CueIndex?window.f4CueIndex(t):items.findIndex(a=>t>=a.start&&t<a.end);')
             self.send(200, html.replace('</html>', PATCH+'</html>').encode(), 'text/html; charset=utf-8')
             return
         if u.path != '/api/captions':
